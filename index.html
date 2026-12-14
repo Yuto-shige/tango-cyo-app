@@ -666,7 +666,7 @@
         meaningEl.classList.remove('hidden');
         statusEl.innerHTML = '';
         if (sessionNg > 0) {
-          retryWrap.innerHTML = `<button class="retry-btn" onclick="retrySessionNg(event)">今回「出来ない」だった ${sessionNg}語 だけもう1回やる [Enter]</button>`;
+          retryWrap.innerHTML = `<button class="retry-btn" onclick="retrySessionNg(event)">今回「出来ない」だった ${sessionNg}語 だけもう1回やる<span class="pc-only"> [Enter]</span></button>`;
         }
         return;
       }
