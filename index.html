@@ -24,6 +24,8 @@
     button.danger:hover { background: #991b1b; }
     button.active { outline: 2px solid #93c5fd; background: var(--accent); }
     button.dirty { background: #1d4ed8; }
+    button.audio-on { background: #1e3a5f; color: #bfdbfe; border: 1px solid #3b82f6; }
+    button.audio-on:hover { background: #1e40af; }
 
     .stats { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 14px; color: var(--sub); margin-bottom: 10px; }
     .badge { padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: bold; }
@@ -36,6 +38,8 @@
     .card.swipe-ok { border-color: var(--ok); box-shadow: 0 0 16px rgba(22, 163, 74, 0.35); }
     .card-status { position: absolute; top: 12px; right: 14px; font-size: 12px; }
     .swipe-indicator { position: absolute; top: 12px; left: 14px; font-size: 13px; font-weight: bold; opacity: 0; transition: opacity 0.1s; pointer-events: none; }
+    .speak-btn { position: absolute; bottom: 12px; right: 14px; display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; padding: 0; border-radius: 50%; background: #2a2a2a; border: 1px solid #444; font-size: 17px; line-height: 1; }
+    .speak-btn:hover { background: #3a3a3a; }
     .word { font-size: 38px; font-weight: bold; margin-bottom: 18px; word-break: break-word; }
     .meaning { font-size: 22px; color: #93c5fd; min-height: 32px; word-break: break-word; }
     .hidden { visibility: hidden; }
@@ -192,6 +196,7 @@
       <button id="btn-unclassified" onclick="startSession('unclassified')">未分類をランダム</button>
       <button id="btn-ng" onclick="startSession('ng')">出来ないを一周</button>
       <button id="btn-all" onclick="startSession('all')">全問ランダム</button>
+      <button id="btn-auto-speak" onclick="toggleAutoSpeak()" title="カード表示時の自動発音ON/OFF">🔊 自動再生: ON</button>
       <span style="flex:1"></span>
       <button class="danger" onclick="resetScopeLabels()">この範囲を全て未分類に戻す</button>
     </div>
@@ -204,6 +209,7 @@
       <div class="word" id="word">-</div>
       <div class="meaning hidden" id="meaning">-</div>
       <div class="retry-wrap" id="retryWrap"></div>
+      <button class="speak-btn" id="speakBtn" onclick="handleSpeakButtonClick(event)" title="発音を再生 (\)" aria-label="発音を再生" style="display:none;">🔊</button>
     </div>
 
     <div class="actions">
@@ -213,8 +219,8 @@
     </div>
 
     <div class="hints">
-      <span class="pc-only">キーボード: <b>Space / ↑ / ↓</b> 裏返す ／ <b>←</b> 出来ない ／ <b>→</b> 出来る ／ <b>Ctrl</b> 1つ戻る<br></span>
-      <span class="sp-only">操作: <b>タップ</b> 裏返す ／ <b>← 左スワイプ</b> 出来ない ／ <b>右スワイプ →</b> 出来る<br></span>
+      <span class="pc-only">キーボード: <b>Space / ↑ / ↓</b> 裏返す ／ <b>←</b> 出来ない ／ <b>→</b> 出来る ／ <b>Ctrl</b> 1つ戻る ／ <b>\</b> 発音再生 ／ 終了時 <b>Enter</b> NGのみ再挑戦<br></span>
+      <span class="sp-only">操作: <b>タップ</b> 裏返す ／ <b>← 左スワイプ</b> 出来ない ／ <b>右スワイプ →</b> 出来る ／ <b>🔊</b> 発音再生<br></span>
       ※一度「出来ない」になった単語は、リセットするまで永続的に「出来ない」のままロックされます。
     </div>
   </div>
@@ -236,7 +242,7 @@
         <input type="text" id="gistFilenameInput" placeholder="vocab_data.json">
       </div>
       <div style="font-size:12px; color:#888; margin-bottom:12px;">
-        ※設定はこの端末のブラウザ（localStorage）にのみ保存されます。操作停止3秒後に自動保存、画面復帰時に自動読込を行います。
+        ※設定はこの端末のブラウザ（localStorage）にのみ保存されます。操作停止60秒後に自動保存、画面復帰時に自動読込を行います。
       </div>
       <div class="row" style="justify-content:flex-end;">
         <button onclick="closeSyncModal()">閉じる</button>
@@ -250,6 +256,7 @@
   <script>
     const STORAGE_KEY = 'vocab_master_v2';
     const SYNC_CONFIG_KEY = 'vocab_gist_config_v1';
+    const AUDIO_AUTO_KEY = 'vocab_audio_auto_v1';
     const AUTO_PUSH_DELAY = 60000;
     const AUTO_PULL_COOLDOWN = 5000;
 
@@ -257,6 +264,9 @@
     if (typeof state.updatedAt !== 'number') state.updatedAt = 0;
 
     let syncConfig = JSON.parse(localStorage.getItem(SYNC_CONFIG_KEY) || '{"gistId":"","token":"","filename":"vocab_data.json"}');
+    let autoSpeakEnabled = localStorage.getItem(AUDIO_AUTO_KEY) !== 'false';
+    let cachedEnVoice = null;
+
     let isDirty = false;
     let isSyncing = false;
     let autoPushTimer = null;
@@ -271,6 +281,104 @@
     let ctrlPressedAlone = false;
     let mobileMenuOpen = false;
     let suppressClickUntil = 0;
+
+    // ===== 音声再生機能（Web Speech API / en-US） =====
+    function resolveEnglishVoice() {
+      if (!('speechSynthesis' in window)) return null;
+      const voices = window.speechSynthesis.getVoices();
+      if (!voices || voices.length === 0) return null;
+
+      const norm = (lang) => (lang || '').toLowerCase().replace('_', '-');
+      const enUsVoices = voices.filter(v => norm(v.lang) === 'en-us');
+      const preferredPatterns = [
+        /google us english/i,
+        /natural/i,
+        /aria|jenny|guy|samantha|alex/i
+      ];
+      for (const pat of preferredPatterns) {
+        const hit = enUsVoices.find(v => pat.test(v.name));
+        if (hit) return hit;
+      }
+      if (enUsVoices.length > 0) return enUsVoices[0];
+
+      const enAny = voices.find(v => norm(v.lang).startsWith('en'));
+      return enAny || null;
+    }
+
+    function refreshEnglishVoice() {
+      cachedEnVoice = resolveEnglishVoice();
+    }
+
+    if ('speechSynthesis' in window) {
+      refreshEnglishVoice();
+      if (typeof window.speechSynthesis.addEventListener === 'function') {
+        window.speechSynthesis.addEventListener('voiceschanged', refreshEnglishVoice);
+      } else {
+        window.speechSynthesis.onvoiceschanged = refreshEnglishVoice;
+      }
+    }
+
+    function sanitizeForSpeech(rawText) {
+      if (!rawText) return '';
+      const cleaned = rawText
+        .replace(/\([^)]*\)|（[^）]*）/g, ' ')
+        .replace(/[~～〜]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return cleaned || rawText.trim();
+    }
+
+    function cancelSpeech() {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    }
+
+    function speakText(rawText, manual = false) {
+      if (!('speechSynthesis' in window)) {
+        if (manual) showToast('このブラウザは音声再生に対応していません');
+        return;
+      }
+      const text = sanitizeForSpeech(rawText);
+      if (!text) return;
+
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'en-US';
+      if (!cachedEnVoice) cachedEnVoice = resolveEnglishVoice();
+      if (cachedEnVoice) utter.voice = cachedEnVoice;
+      window.speechSynthesis.speak(utter);
+    }
+
+    function speakCurrentWord(manual = false) {
+      if (queue.length === 0 || currentIndex >= queue.length) return;
+      const item = queue[currentIndex];
+      if (!item || !item.word) return;
+      speakText(item.word, manual);
+    }
+
+    function updateAutoSpeakButton() {
+      const btn = document.getElementById('btn-auto-speak');
+      if (!btn) return;
+      btn.textContent = autoSpeakEnabled ? '🔊 自動再生: ON' : '🔇 自動再生: OFF';
+      btn.classList.toggle('audio-on', autoSpeakEnabled);
+    }
+
+    function toggleAutoSpeak() {
+      autoSpeakEnabled = !autoSpeakEnabled;
+      localStorage.setItem(AUDIO_AUTO_KEY, String(autoSpeakEnabled));
+      updateAutoSpeakButton();
+      if (autoSpeakEnabled) {
+        speakCurrentWord(true);
+      } else {
+        cancelSpeech();
+      }
+    }
+
+    function handleSpeakButtonClick(e) {
+      e.stopPropagation();
+      speakCurrentWord(true);
+    }
 
     function showToast(msg, duration = 2200) {
       const t = document.getElementById('toast');
@@ -419,6 +527,7 @@
       const deck = getDeck();
       if (!deck) return;
       if (!confirm(`「${deck.name}」を削除しますか？`)) return;
+      cancelSpeech();
       state.decks = state.decks.filter(d => d.id !== deck.id);
       state.currentDeckId = state.decks[0]?.id || null;
       currentScopeId = 'ALL';
@@ -532,11 +641,14 @@
       const meaningEl = document.getElementById('meaning');
       const statusEl = document.getElementById('cardStatus');
       const retryWrap = document.getElementById('retryWrap');
+      const speakBtn = document.getElementById('speakBtn');
       showMeaning = false;
       meaningEl.classList.add('hidden');
       retryWrap.innerHTML = '';
 
       if (queue.length === 0) {
+        cancelSpeech();
+        speakBtn.style.display = 'none';
         wordEl.textContent = '該当する単語はありません';
         meaningEl.textContent = '';
         statusEl.innerHTML = '';
@@ -544,6 +656,8 @@
       }
 
       if (currentIndex >= queue.length) {
+        cancelSpeech();
+        speakBtn.style.display = 'none';
         if (isDirty) pushToGist(true);
         const sessionOk = historyStack.filter(h => h.choice === 'ok').length;
         const sessionNg = historyStack.filter(h => h.choice === 'ng').length;
@@ -552,7 +666,7 @@
         meaningEl.classList.remove('hidden');
         statusEl.innerHTML = '';
         if (sessionNg > 0) {
-          retryWrap.innerHTML = `<button class="retry-btn" onclick="retrySessionNg(event)">今回「出来ない」だった ${sessionNg}語 だけもう1回やる</button>`;
+          retryWrap.innerHTML = `<button class="retry-btn" onclick="retrySessionNg(event)">今回「出来ない」だった ${sessionNg}語 だけもう1回やる [Enter]</button>`;
         }
         return;
       }
@@ -563,6 +677,11 @@
       const labelMap = { unclassified: ['未分類', 'b-un'], ok: ['出来る', 'b-ok'], ng: ['出来ない (ロック中)', 'b-ng'] };
       const [txt, cls] = labelMap[item.status];
       statusEl.innerHTML = `<span class="badge ${cls}">${txt}</span>`;
+      speakBtn.style.display = 'inline-flex';
+
+      if (autoSpeakEnabled) {
+        speakCurrentWord(false);
+      }
     }
 
     function handleCardClick() {
@@ -682,6 +801,7 @@
       else toggleMobileMenu(true);
       updateMobileMenuLabel();
       updateSyncButtons();
+      updateAutoSpeakButton();
     }
 
     function exportBackup() {
@@ -895,13 +1015,13 @@
       }
     }
 
-    // 画面の非表示（アプリ切替・タブ切替）で即時Push、復帰時に自動Pull
+    // 画面の非表示（アプリ切替・タブ切替）で音声停止＆即時Push、復帰時に自動Pull
     document.addEventListener('visibilitychange', () => {
-      if (!hasSyncConfig()) return;
       if (document.visibilityState === 'hidden') {
-        if (isDirty) pushToGist(true);
+        cancelSpeech();
+        if (hasSyncConfig() && isDirty) pushToGist(true);
       } else if (document.visibilityState === 'visible') {
-        pullFromGist(false);
+        if (hasSyncConfig()) pullFromGist(false);
       }
     });
 
@@ -914,6 +1034,7 @@
       let active = false;
 
       card.addEventListener('touchstart', (e) => {
+        if (e.target.closest('button')) return;
         if (currentIndex >= queue.length || queue.length === 0) return;
         if (e.touches.length !== 1) return;
         startX = e.touches[0].clientX;
@@ -992,9 +1113,10 @@
       });
     })();
 
-    // ===== PC用キーボード操作（既存のまま一切変更なし） =====
+    // ===== PC用キーボード操作 =====
     document.addEventListener('keydown', (e) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+      if (document.getElementById('syncModal').classList.contains('open')) return;
 
       if (e.key === 'Control') {
         if (!e.repeat) ctrlPressedAlone = true;
@@ -1002,17 +1124,32 @@
       }
       ctrlPressedAlone = false;
 
+      if (e.code === 'Enter' || e.key === 'Enter') {
+        if (e.repeat || e.isComposing) return;
+        const isFinished = queue.length > 0 && currentIndex >= queue.length;
+        if (isFinished) {
+          e.preventDefault();
+          const sessionNg = historyStack.filter(h => h.choice === 'ng').length;
+          if (sessionNg > 0) retrySessionNg();
+        }
+        return;
+      }
+
       if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
         e.preventDefault(); toggleAnswer();
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault(); mark('ng');
       } else if (e.code === 'ArrowRight') {
         e.preventDefault(); mark('ok');
+      } else if (e.code === 'IntlRo' || e.code === 'IntlYen' || e.code === 'Backslash') {
+        e.preventDefault();
+        if (!e.repeat) speakCurrentWord(true);
       }
     });
 
     document.addEventListener('keyup', (e) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
+      if (document.getElementById('syncModal').classList.contains('open')) return;
       if (e.key === 'Control' && ctrlPressedAlone) {
         ctrlPressedAlone = false;
         undo();
